@@ -91,7 +91,7 @@ async def new_words(uid):
     return sum(store.add_word(uid, w) for w in await ask(task, [{"role": "user", "content": "Give me the next words."}], check, 6000))
 
 
-async def chat(uid, message):
+async def chat(uid, message, spoken=False):
     """Звичайна розмова: відповідь, виправлення, і що записати в пам'ять."""
     task = f"""{store.about(uid)}
 
@@ -107,6 +107,8 @@ Format: {{"reply": your message, "better": his line as an American would say it,
         except (ValueError, AttributeError):
             pass
         return out
+    if spoken:
+        task += "\n\nHis last message is an automatic transcript of a voice message: ignore punctuation, capitals and spelling. A word that makes no sense may be a recognition error, so do not call it his mistake: ask what he meant."
     return await ask(task, store.history(uid) + [{"role": "user", "content": message}], check)
 
 

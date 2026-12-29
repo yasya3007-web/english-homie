@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import random
+import tempfile
 from datetime import datetime, timedelta
 from html import escape
 
@@ -15,11 +16,12 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
                            KeyboardButton, Message, ReplyKeyboardMarkup)
 
 import store
 import teacher
+import voice
 from slang import SLANG, TAGS
 
 AI_LIMIT = int(os.getenv("AI_LIMIT", os.getenv("CHAT_LIMIT", "100")))  # запитів до AI на день для одного учня
@@ -203,7 +205,7 @@ async def finish_exam(bot, uid, s):
 @router.message(CommandStart())
 async def start(m: Message):
     store.student(m.chat.id)
-    await m.answer("Йо! Я Dre, твій AI-вчитель і кореш з Атланти 🤙\n\n💬 Просто пиши мені англійською про що завгодно: відповім і поправлю\n"
+    await m.answer("Йо! Я Dre, твій AI-вчитель і кореш з Атланти 🤙\n\n💬 Пиши або кидай голосові англійською про що завгодно: відповім і поправлю\n"
                    "🔥 Тричі на день пишу сам: нове слово, практика, повторення\n🎓 Уроки роблю під твої помилки\n🏆 У неділю екзамен\n\nЧас: /time 9 22", reply_markup=MENU)
     await m.answer("Який у тебе рівень? Після екзамену я його уточню.", reply_markup=LEVELS)
 
@@ -324,18 +326,50 @@ async def tap(c: CallbackQuery, bot: Bot):
 # ---------- розмова ----------
 @router.message(F.text & ~F.text.startswith("/"))
 async def talk(m: Message, bot: Bot):
-    uid, said = m.chat.id, m.text[:1000]
+    store.student(m.chat.id)
+    await respond(m, bot, m.text[:1000])
+
+
+@router.message(F.voice)
+async def spoken(m: Message, bot: Bot):
+    uid = m.chat.id
     store.student(uid)
+    if m.voice.duration > voice.MAX_SECONDS:
+        await m.answer(f"Довгувато 😅 Давай до {voice.MAX_SECONDS} секунд.")
+        return
+    await bot.send_chat_action(uid, "typing")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "voice.ogg")
+        try:
+            await bot.download(m.voice, destination=path)
+            heard = await voice.hear(path)
+        except Exception as e:
+            logging.error("voice failed: %s", e)
+            await m.answer("My bad, не вийшло розпізнати голосове. Спробуй ще раз або напиши текстом.")
+            return
+    said = heard["text"][:1000]
+    if not said:
+        await m.answer("Нічого не розчув 🙉 Скажи ще раз, трохи голосніше.")
+        return
+    note = f"🎙 <i>{escape(said)}</i>"
+    if heard["unclear"]:
+        note += f"\n👂 Не дуже чітко почув: <b>{escape(', '.join(heard['unclear']))}</b>. Спробуй вимовити ще раз."
+    await m.answer(note)
+    await respond(m, bot, said, spoken=True)
+
+
+async def respond(m, bot, said, spoken=False):
+    uid = m.chat.id
     s = store.session(uid)
     if s:
         await (lesson_answer if s["kind"] == "lesson" else exam_answer)(bot, uid, s, said)
         return
-    r = await thinking(bot, uid, teacher.chat(uid, said))
+    r = await thinking(bot, uid, teacher.chat(uid, said, spoken))
     if not r:
         return
     store.save_talk(uid, said, r["reply"])
     store.practiced(uid)
-    out = escape(r["reply"])
+    out = ""
     if r["better"]:
         out += f"\n\n🔧 <b>{escape(r['better'])}</b>" + (f"\n💡 {escape(r['why'])}" if r["why"] else "")
     if r["mistake"]:
@@ -344,12 +378,35 @@ async def talk(m: Message, bot: Bot):
         store.add_note(uid, r["remember"])
     if r["word"] and store.add_word(uid, r["word"], learned_now=True):
         out += f"\n\n➕ Додав у слова: <b>{escape(r['word']['text'])}</b> = {escape(r['word']['mean'])}"
-    await m.answer(out)
+    if spoken and await send_voice(bot, uid, r["reply"]):
+        if out:
+            await m.answer(out.strip())
+        return
+    await m.answer(escape(r["reply"]) + out)
+
+
+async def send_voice(bot, uid, text) -> bool:
+    """Dre відповідає голосовим, текст схований під спойлером. False, якщо не вийшло: тоді піде звичайний текст."""
+    if len(text) > voice.MAX_SPOKEN or not voice.clean(text):
+        return False
+    slow = store.one("SELECT level FROM students WHERE id=?", uid)["level"] in ("A1", "A2")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "dre.ogg")
+        try:
+            await bot.send_chat_action(uid, "record_voice")
+            await voice.say(text, path, 0.85 if slow else 1.0)
+            await bot.send_voice(uid, FSInputFile(path), caption=f"<tg-spoiler>{escape(text)}</tg-spoiler>")
+            return True
+        except TelegramForbiddenError:
+            raise
+        except Exception as e:
+            logging.error("say failed: %s", e)
+            return False
 
 
 @router.message()
 async def other(m: Message):
-    await m.answer("Поки розумію тільки текст ✍️")
+    await m.answer("Поки розумію текст і голосові 🎙")
 
 
 # ---------- сповіщення ----------
@@ -413,11 +470,12 @@ async def main():
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in [
         ("lesson", "Урок"), ("word", "Нове слово"), ("quiz", "Повторити"), ("exam", "Екзамен"), ("stats", "Прогрес"), ("level", "Змінити рівень"),
         ("time", "Час: /time 9 22"), ("memory", "Що вчитель пам'ятає"), ("forget", "Стерти пам'ять"), ("stop", "Не писати першим")]])
-    task = asyncio.create_task(scheduler(bot))
+    task, check = asyncio.create_task(scheduler(bot)), asyncio.create_task(voice.warm_up())
     try:
         await make_dispatcher().start_polling(bot)
     finally:
         task.cancel()
+        check.cancel()
 
 
 if __name__ == "__main__":

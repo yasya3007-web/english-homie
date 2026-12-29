@@ -2,7 +2,7 @@
 import asyncio, json, os, types
 os.environ.update(DB_PATH=":memory:", ANTHROPIC_API_KEY="test", ALLOWED_IDS="", AI_LIMIT="500")
 from datetime import datetime, timedelta
-import bot as b, store, teacher
+import bot as b, store, teacher, voice
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
@@ -62,6 +62,23 @@ async def main():
     await say("yo"); assert "chat word" not in last() and "bartender" in calls[-1][0] and len(calls[-1][1]) == 3
     assert store.weak(7)[0]["count"] == 2
     await say("/memory"); assert "bartender" in last()
+
+    async def speak(seconds=5):
+        await feed(message={"message_id": n + 1, "date": 0, "chat": {"id": 7, "type": "private"}, "from": user, "voice": {"file_id": "f", "file_unique_id": "u", "duration": seconds}})
+    async def download(self, *a, **k): pass
+    Bot.download = download
+    heard = {"text": "I like <b>football", "unclear": ["football"]}
+    async def hear(path): return heard
+    real_hear, voice.hear = voice.hear, hear
+    async def say_ok(text, path, speed=1.0): open(path, "wb").write(b"x")
+    async def say_bad(*a): raise voice.VoiceError("x")
+    voice.say = say_ok; k = len(sent); await speak()
+    v = [m for m in sent[k:] if type(m).__name__ == "SendVoice"]; assert len(v) == 1 and "spoiler>Bet &lt;3" in v[0].caption and "Bet" not in last() and "🔧" in last()
+    voice.say = say_bad
+    k = len(msgs()); await speak(); assert "&lt;b&gt;football" in msgs()[k].text and "чітко" in msgs()[k].text and "Bet" in last() and "transcript" in calls[-1][0]
+    heard["text"] = ""; await speak(); assert "Нічого не розчув" in last()
+    await speak(200); assert "Довгувато" in last()
+    voice.hear = real_hear; voice.FOLDER = "/nope"; await speak(); assert "не вийшло розпізнати" in last()
 
     await say(b.B_LESSON); assert "1 з 4" in last()
     await say("good"); assert "✅" in last() and "2 з 4" in last()

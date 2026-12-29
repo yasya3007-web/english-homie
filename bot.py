@@ -348,15 +348,41 @@ async def spoken(m: Message, bot: Bot):
             logging.error("voice failed: %s", e)
             await m.answer("My bad, не вийшло розпізнати голосове. Спробуй ще раз або напиши текстом.")
             return
-    said = heard["text"][:1000]
+    said, unsure = heard["text"][:1500], heard["unclear"]
     if not said:
         await m.answer("Нічого не розчув 🙉 Скажи ще раз, трохи голосніше.")
         return
+    if teacher.ai and store.spend(uid, AI_LIMIT):
+        try:
+            clear = await teacher.understand(said, store.about(uid), before(uid))
+            said, unsure = clear["said"], clear["unsure"]
+        except teacher.TeacherError:
+            pass  # лишається те, що почув Whisper
     note = f"🎙 <i>{escape(said)}</i>"
-    if heard["unclear"]:
-        note += f"\n👂 Не дуже чітко почув: <b>{escape(', '.join(heard['unclear']))}</b>. Спробуй вимовити ще раз."
+    if unsure:
+        note += f"\n👂 Не впевнений, що правильно почув: <b>{escape(', '.join(unsure))}</b>"
     await m.answer(note)
     await respond(m, bot, said, spoken=True)
+
+
+async def check_up():
+    """Самоперевірка при старті: голос, слух і відновлення тексту. Результат у логах."""
+    await voice.warm_up()
+    if teacher.ai:
+        try:
+            r = await teacher.understand("я можу там димати, скажі, вітласька, і в мене вай хев а квесчен")
+            logging.info("voice: Dre understands: %s", r["said"])
+        except teacher.TeacherError as e:
+            logging.error("understanding: NOT ready: %s", e)
+
+
+def before(uid) -> str:
+    """Про що зараз мова: питання уроку чи екзамену або остання репліка Dre."""
+    s = store.session(uid)
+    if s and len(s["answers"]) < len(s["items"]):
+        return s["items"][len(s["answers"])]["q"]
+    talk = store.history(uid)
+    return talk[-1]["content"] if talk else ""
 
 
 async def respond(m, bot, said, spoken=False):
@@ -504,7 +530,7 @@ async def main():
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in [
         ("lesson", "Урок"), ("word", "Нове слово"), ("quiz", "Повторити"), ("exam", "Екзамен"), ("stats", "Прогрес"), ("level", "Змінити рівень"),
         ("time", "Час: /time 9 22"), ("memory", "Що вчитель пам'ятає"), ("forget", "Стерти пам'ять"), ("stop", "Не писати першим")]])
-    task, check = asyncio.create_task(scheduler(bot)), asyncio.create_task(voice.warm_up())
+    task, check = asyncio.create_task(scheduler(bot)), asyncio.create_task(check_up())
     runner = await serve()
     try:
         await make_dispatcher().start_polling(bot)

@@ -27,6 +27,7 @@ async def create(system, messages, **k):
     elif "Check 1 answer" in system: ok = messages[-1]["content"] == "good"; d = {"ok": ok, "best": "best", "why": "бо", "mistake": None if ok else "артиклі"}
     elif "Make his weekly exam" in system: d = {"tasks": [{"q": f"E{i}", "expect": "e"} for i in range(8)]}
     elif "Grade his exam" in system: d = {"results": [{"points": 2 if i < 4 else 1, "best": "b"} for i in range(8)], "level": "B2", "weak": ["прийменники"], "comment": "Норм."}
+    elif "speech recognition" in system: d = {"said": messages[-1]["content"][5:-6].replace("вітласька", "будь ласка"), "unsure": ["football"]}
     else: d = {"reply": "Bet <3", "better": "I'm good", "why": "коротше", "mistake": "артиклі", "remember": "bartender", "word": w("chat word")}
     return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="```json\n" + json.dumps(d) + "\n```")], stop_reason="end_turn")
 
@@ -75,7 +76,9 @@ async def main():
     voice.say = say_ok; k = len(sent); await speak()
     v = [m for m in sent[k:] if type(m).__name__ == "SendVoice"]; assert len(v) == 1 and "spoiler>Bet &lt;3" in v[0].caption and "Bet" not in last() and "🔧" in last()
     voice.say = say_bad
-    k = len(msgs()); await speak(); assert "&lt;b&gt;football" in msgs()[k].text and "чітко" in msgs()[k].text and "Bet" in last() and "transcript" in calls[-1][0]
+    k = len(msgs()); await speak(); assert "&lt;b&gt;football" in msgs()[k].text and "впевнений" in msgs()[k].text and "Bet" in last() and "transcript" in calls[-1][0]
+    heard["text"] = "скажи, вітласька"; k = len(msgs()); await speak(); assert "будь ласка" in msgs()[k].text and calls[-1][1][-1]["content"] == "скажи, будь ласка" and "Bet" in calls[-2][0]
+    broken[0] = True; k = len(msgs()); await speak(); assert "вітласька" in msgs()[k].text; broken[0] = False
     heard["text"] = ""; await speak(); assert "Нічого не розчув" in last()
     await speak(200); assert "Довгувато" in last()
     voice.hear = real_hear; voice.FOLDER = "/nope"; await speak(); assert "не вийшло розпізнати" in last()
@@ -111,6 +114,20 @@ async def main():
     import aiohttp
     os.environ["PORT"] = "18765"; r = await b.serve()
     async with aiohttp.ClientSession() as c, c.get("http://127.0.0.1:18765/widget") as a: assert (await a.json())["streak"] == 1
+    await r.cleanup()
+
+    # Groq: акцент збив мову, тоді друга спроба англійською; помилка Groq кидає VoiceError
+    from aiohttp import web
+    seen, langs = [], ["Welsh", "English"]
+    async def groq(q):
+        f = await q.post(); seen.append((q.headers["Authorization"], f.get("language"), f["file"].filename, f["model"]))
+        return web.json_response({"text": " yo ", "language": langs[len(seen) - 1]}) if len(seen) < 3 else web.Response(status=429)
+    app = web.Application(); app.router.add_post("/g", groq); r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", 18766).start()
+    voice.GROQ = "http://127.0.0.1:18766/g"
+    assert await voice.hear_groq(__file__, "k") == {"text": "yo", "language": "en", "unclear": []}
+    assert seen == [("Bearer k", None, "voice.ogg", "whisper-large-v3"), ("Bearer k", "en", "voice.ogg", "whisper-large-v3")]
+    try: await voice.hear_groq(__file__, "k"); assert False
+    except voice.VoiceError: pass
     await r.cleanup()
 
     # AI лежить: слова беруться із запасу

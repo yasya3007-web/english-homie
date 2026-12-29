@@ -1,6 +1,7 @@
-"""Голосові в обидва боки, безкоштовно й без окремих ключів.
+"""Голосові в обидва боки.
 
-Чує: faster-whisper. Говорить: Kokoro (американський чоловічий голос).
+Чує: Whisper large-v3 на Groq, якщо є GROQ_API_KEY (безкоштовний). Без ключа або якщо Groq не відповів:
+менша модель faster-whisper на самому сервері. Говорить: Kokoro (американський чоловічий голос).
 Моделі живуть в окремому процесі й звільняють пам'ять після кожного голосового.
 """
 import asyncio
@@ -20,6 +21,9 @@ TIMEOUT = 180
 DRE = os.getenv("DRE_VOICE") or "am_michael"  # ще є am_fenrir, am_puck, am_adam
 KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 HINT = "Yo, I'm gonna, wanna, gotta, tryna, finna, kinda, lemme, y'all, ain't, lowkey, no cap, bet."
+GROQ = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_MODEL = os.getenv("GROQ_MODEL") or "whisper-large-v3"
+KNOWN = {"english": "en", "ukrainian": "uk", "russian": "ru"}
 one_at_a_time = asyncio.Lock()
 
 
@@ -91,7 +95,34 @@ async def work(*args) -> str:
     return out.decode()
 
 
+async def hear_groq(path, key) -> dict:
+    import aiohttp
+
+    async def run(http, language=None):
+        form = aiohttp.FormData({"model": GROQ_MODEL, "response_format": "verbose_json", "temperature": "0"})
+        if language:
+            form.add_field("language", language)
+            form.add_field("prompt", HINT)
+        with open(path, "rb") as file:
+            form.add_field("file", file.read(), filename="voice.ogg", content_type="audio/ogg")
+        async with http.post(GROQ, data=form, headers={"Authorization": f"Bearer {key}"}) as r:
+            if r.status != 200:
+                raise VoiceError(f"groq {r.status}: {(await r.text())[:200]}")
+            data = await r.json()
+        language = str(data.get("language", "")).lower()
+        return {"text": data["text"].strip(), "language": KNOWN.get(language, language), "unclear": []}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as http:
+        heard = await run(http)
+        return heard if heard["language"] in ("en", "uk", "ru") else await run(http, "en")  # акцент збив визначення мови
+
+
 async def hear(path) -> dict:
+    key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if key:
+        try:
+            return await hear_groq(path, key)
+        except Exception as e:  # ліміт або мережа: слухаємо самі
+            logging.warning("groq: %r", e)
     return json.loads((await work("hear", path)).strip().splitlines()[-1])
 
 
@@ -105,7 +136,7 @@ async def warm_up():
         path = os.path.join(folder, "check.ogg")
         try:
             await say("Yo, what's good? Let's grab some food tonight.", path)
-            logging.info("voice: Dre can speak")
+            logging.info("voice: Dre can speak; ears: %s", GROQ_MODEL if os.getenv("GROQ_API_KEY") else MODEL + " (no GROQ_API_KEY)")
             logging.info("voice: Dre can hear: %s", await hear(path))
         except Exception as e:
             logging.error("voice: NOT ready: %s", e)

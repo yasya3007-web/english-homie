@@ -24,8 +24,12 @@ CREATE TABLE IF NOT EXISTS mistakes(user INT, topic TEXT COLLATE NOCASE, sample 
 CREATE TABLE IF NOT EXISTS talk(id INTEGER PRIMARY KEY, user INT, role TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS sessions(user INTEGER PRIMARY KEY, kind TEXT, title TEXT, items TEXT, answers TEXT DEFAULT '[]', good INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY, user INT, day TEXT, title TEXT);
+CREATE TABLE IF NOT EXISTS practice(user INT, day TEXT, PRIMARY KEY(user, day));
 CREATE TABLE IF NOT EXISTS exams(id INTEGER PRIMARY KEY, user INT, day TEXT, score INT, level TEXT);
 """)
+
+if "sent_nag" not in {c["name"] for c in db.execute("PRAGMA table_info(students)")}:  # база старшої версії
+    db.execute("ALTER TABLE students ADD COLUMN sent_nag TEXT DEFAULT ''")
 
 
 def today() -> date:
@@ -90,9 +94,29 @@ def grade(uid, word_id, right) -> bool:
 
 def practiced(uid):
     now, u = today(), one("SELECT * FROM students WHERE id=?", uid)
+    run("INSERT OR IGNORE INTO practice VALUES(?,?)", uid, now.isoformat())
     if u["last_quiz"] != now.isoformat():
         streak = u["streak"] + 1 if u["last_quiz"] == (now - timedelta(days=1)).isoformat() else 1
         run("UPDATE students SET streak=?, best=MAX(best, ?), last_quiz=? WHERE id=?", streak, streak, now.isoformat(), uid)
+
+
+def missed(u) -> int:
+    """Скільки повних днів учень пропустив. 0 = займався сьогодні або вчора."""
+    return max((today() - date.fromisoformat(u["last_quiz"])).days - 1, 0) if u["last_quiz"] else 0
+
+
+def widget() -> dict:
+    """Дані для віджета на телефоні: публічні, тому без імен, id, розмов і помилок."""
+    allowed = os.getenv("ALLOWED_IDS", "").replace(" ", "").split(",")[0]
+    first = one("SELECT user FROM words ORDER BY id LIMIT 1")
+    uid = int(allowed) if allowed else first and first["user"]
+    u = uid and one("SELECT * FROM students WHERE id=?", uid)
+    if not u:
+        return {"streak": 0, "best": 0, "last": None, "words": 0, "word": None, "days": []}
+    w = one("SELECT text, say, mean FROM words WHERE user=? AND day IS NOT NULL ORDER BY day DESC, id DESC LIMIT 1", uid)
+    return {"streak": 0 if missed(u) else u["streak"], "best": u["best"], "last": u["last_quiz"] or None, "word": w and dict(w),
+            "days": sorted({r["day"] for r in every("SELECT day FROM practice WHERE user=? ORDER BY day DESC LIMIT 14", uid)} | {u["last_quiz"]} - {""}),
+            "words": one("SELECT COUNT(*) AS n FROM words WHERE user=? AND day IS NOT NULL", uid)["n"]}
 
 
 # ---------- пам'ять учителя ----------

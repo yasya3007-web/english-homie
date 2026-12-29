@@ -102,7 +102,16 @@ async def main():
     assert len(await push(9)) == 1 and not await push(10)
     assert "sentence" in (await push(15))[0] and not await push(16)
     assert "екзамену" in (await push(18))[0] and not await push(19)
-    assert "пам'ятаєш" in (await push(22))[0] and not await push(23)
+    assert "пам'ятаєш" in (await push(22))[0] 
+    store.run("UPDATE students SET last_quiz=?", (sunday - timedelta(days=4)).isoformat())
+    nag = await push(23); assert len(nag) == 1 and "3 дні" in nag[0] and not await push(23)
+    w = store.widget(); assert w["streak"] == 0 and w["words"] > 5 and set(w) == {"streak", "best", "last", "word", "words", "days"}
+    await say("yo"); assert store.widget()["streak"] == 1 and store.widget()["days"][-1] == store.widget()["last"] == sunday.isoformat()
+    store.run("UPDATE students SET sent_nag=''"); assert not await push(23)     # позаймався: не чіпає
+    import aiohttp
+    os.environ["PORT"] = "18765"; r = await b.serve()
+    async with aiohttp.ClientSession() as c, c.get("http://127.0.0.1:18765/widget") as a: assert (await a.json())["streak"] == 1
+    await r.cleanup()
 
     # AI лежить: слова беруться із запасу
     broken[0] = True; store.run("DELETE FROM words WHERE day IS NULL"); await say(b.B_WORD); assert "gonna" in last(); broken[0] = False

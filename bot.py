@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # до імпорту store і teacher: вони читають змінні
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramForbiddenError
@@ -419,6 +420,18 @@ async def practice(bot, uid):
     await bot.send_message(uid, f"💬 {escape(text)}\n\nНапиши речення з <b>{escape(w['text'])}</b> ({escape(w['mean'])}), а я перевірю.")
 
 
+def nag_text(u) -> str:
+    """Чим довше учня нема, тим наполегливіший Dre."""
+    days = store.missed(u)
+    if days == 0 and u["streak"]:
+        return f"🔥 Стрік {u['streak']} згорить опівночі.\n\nYo, one voice message. That's all I'm asking. Кинь мені одне речення про свій день."
+    if days <= 1:
+        return "Yo, you good? 👀\n\nСьогодні ще нуль практики. Одне голосове на 10 секунд, і день зараховано."
+    if days <= 3:
+        return f"Bro. {days} дні тиші.\n\nYou said you wanna sound American, right? Почни з малого: напиши мені «I'm back»."
+    return f"Йо, це Dre. Тебе нема вже {days} дн.\n\nNo pressure, no judgment. Просто напиши «yo», і починаємо новий стрік 🤙"
+
+
 async def tick(bot, now):
     day = now.date().isoformat()
     for u in store.every("SELECT * FROM students WHERE active=1"):
@@ -436,6 +449,10 @@ async def tick(bot, now):
                 await practice(bot, uid)
             elif h >= u["evening"] and first("sent_evening") and store.due_word(uid) and not store.session(uid):
                 await send_quiz(bot, uid, "🌙 Ну що, пам'ятаєш?\n\n")
+            # не займався сьогодні: Dre приходить сам (якщо пропав надовго, то раз на 3 дні)
+            if h >= min(u["evening"] + 1, 23) and u["last_quiz"] and u["last_quiz"] != day and first("sent_nag"):
+                if store.missed(u) <= 4 or store.missed(u) % 3 == 0:
+                    await bot.send_message(uid, nag_text(u))
         except TelegramForbiddenError:
             store.run("UPDATE students SET active=0 WHERE id=?", uid)
         except Exception:
@@ -446,6 +463,23 @@ async def scheduler(bot):
     while True:
         await tick(bot, datetime.now(store.TZ))
         await asyncio.sleep(30)
+
+
+async def serve():
+    """Сторінка /widget для віджета. Працює, лише якщо хостинг дав PORT."""
+    if not os.getenv("PORT"):
+        return None
+    app = web.Application()
+    app.router.add_get("/widget", lambda _: _json())
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", int(os.environ["PORT"])).start()
+    logging.info("widget: ready")
+    return runner
+
+
+async def _json():
+    return web.json_response(store.widget(), headers={"Cache-Control": "no-store"})
 
 
 async def private_only(handler, event, data):
@@ -471,11 +505,14 @@ async def main():
         ("lesson", "Урок"), ("word", "Нове слово"), ("quiz", "Повторити"), ("exam", "Екзамен"), ("stats", "Прогрес"), ("level", "Змінити рівень"),
         ("time", "Час: /time 9 22"), ("memory", "Що вчитель пам'ятає"), ("forget", "Стерти пам'ять"), ("stop", "Не писати першим")]])
     task, check = asyncio.create_task(scheduler(bot)), asyncio.create_task(voice.warm_up())
+    runner = await serve()
     try:
         await make_dispatcher().start_polling(bot)
     finally:
         task.cancel()
         check.cancel()
+        if runner:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":
